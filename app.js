@@ -1,7 +1,8 @@
 // واجهة محرر الفيديو: الحالة، التخزين، الاستيراد، المعاينة، الأدوات، التصدير
 import {
   layout, activeAt, drawComposition, exportProject, seekTo, clipDur,
-  RATIOS, PRESETS, webCodecsSupported, outputSize, totalDur
+  RATIOS, PRESETS, webCodecsSupported, outputSize, totalDur,
+  bgImgs, CHROMA_DEFAULT, CAP_DEFAULT, speechAudio
 } from './engine.js';
 
 const el = (id) => document.getElementById(id);
@@ -74,7 +75,7 @@ const history = [];
 function newProject() {
   return {
     id: 'p' + Date.now(), name: 'مشروع جديد', ratio: '9:16', bg: 'black',
-    clips: [], texts: [], audios: [], updatedAt: Date.now()
+    clips: [], texts: [], audios: [], caps: [], capStyle: { y: 0.82, size: 0.052, color: '#ffffff', bg: '#000000', bgA: 0.55, bold: true, shadow: true, stroke: '', anim: 'none' }, updatedAt: Date.now()
   };
 }
 
@@ -422,6 +423,18 @@ function renderTimeline() {
     trkT.appendChild(b);
   });
 
+  const trkC = el('trkC');
+  trkC.innerHTML = '';
+  (P.caps || []).forEach((cp, i) => {
+    const b = document.createElement('div');
+    b.className = 'obar c';
+    b.style.left = cp.start * pxPerSec + 'px';
+    b.style.width = Math.max(10, (cp.end - cp.start) * pxPerSec - 1) + 'px';
+    b.textContent = cp.text.slice(0, 12);
+    b.onclick = () => { stopPlay(); seek(cp.start + 0.05); openCaptionSheet(); };
+    trkC.appendChild(b);
+  });
+
   (P.audios || []).forEach((a, i) => {
     const b = document.createElement('div');
     b.className = 'obar a' + (selKind === 'audio' && selIdx === i ? ' on' : '');
@@ -472,6 +485,8 @@ const TOOLS = [
   { ic: '🔄', lb: 'تحويل', fn: () => openTransformSheet() },
   { ic: '⇄', lb: 'انتقال', fn: () => openTransSheet() },
   { ic: '🔤', lb: 'نص', fn: () => openTextSheet(null) },
+  { ic: '💬', lb: 'ترجمة', fn: () => openCaptionSheet() },
+  { ic: '🟩', lb: 'كروما', fn: () => openChromaSheet() },
   { ic: '😀', lb: 'ملصق', fn: () => openStickerSheet() },
   { ic: '🎵', lb: 'موسيقى', fn: () => openMusicSheet() },
   { ic: '⎘', lb: 'نسخ', fn: () => dupClip() },
@@ -1042,7 +1057,7 @@ function openProjectSheet() {
     });
     el('pjNew').onclick = () => { closeSheet(); newProjectNow(); };
     el('pjClear').onclick = () => {
-      P.clips = []; P.texts = []; P.audios = [];
+      P.clips = []; P.texts = []; P.audios = []; P.caps = [];
       selIdx = 0; playhead = 0;
       closeSheet(); commit('تم مسح المشروع');
     };
@@ -1182,6 +1197,324 @@ async function shareBlob(blob, name) {
 }
 
 // ---------------- التشغيل ----------------
+// ---------------- الكروما ----------------
+let pickCb = null;
+
+async function loadBgImg(blobId) {
+  if (!blobId || bgImgs.has(blobId)) return;
+  const b = blobs.get(blobId);
+  if (!b) return;
+  const img = new Image();
+  img.src = urlOf(blobId);
+  await new Promise((r) => { img.onload = r; img.onerror = r; setTimeout(r, 5000); });
+  bgImgs.set(blobId, img);
+}
+
+function openChromaSheet() {
+  const c = needClip(); if (!c) return;
+  snapshot();
+  if (!c.chroma) c.chroma = Object.assign({}, CHROMA_DEFAULT);
+  const k = c.chroma;
+  const KEYS = [['#00b140', 'أخضر'], ['#00ff00', 'أخضر فاقع'], ['#0047bb', 'أزرق'], ['#0000ff', 'أزرق فاقع']];
+  const BGS = [['none', 'شفاف (أسود)'], ['#ffffff', 'أبيض'], ['#f5a524', 'برتقالي'], ['#2563eb', 'أزرق'], ['#16a34a', 'أخضر']];
+  const sw = (hex) => `<button class="chip" data-k="${hex}" style="background:${hex};border-color:#556;min-width:44px">&nbsp;</button>`;
+  const html = `<p class="sub">شيل الخلفية الخضرا أو الزرقا من المقطع المحدد. اختار لون الخلفية، وظبط الحساسية لحد ما تختفي، وبعدين اختار الخلفية الجديدة.</p>
+    <div class="chips"><button class="chip${k.on ? ' on' : ''}" id="cmOn">${k.on ? 'الكروما شغال' : 'شغّل الكروما'}</button></div>
+    <label>لون الخلفية اللي هتتشال</label>
+    <div class="chips" id="cmKeys">${KEYS.map((x) => sw(x[0])).join('')}
+      <input type="color" id="cmCol" value="${k.color}" style="width:44px;height:38px;border:1px solid var(--line);background:none;border-radius:9px">
+      <button class="chip" id="cmPick">التقط من الفيديو 🎯</button></div>
+    <label>الحساسية (كل ما زادت اتشال لون أكتر)</label>
+    <div class="valline"><input type="range" id="cmSim" min="0.05" max="0.7" step="0.01" value="${k.sim}"><b id="cmSimv"></b></div>
+    <label>نعومة الحواف</label>
+    <div class="valline"><input type="range" id="cmSm" min="0.01" max="0.3" step="0.01" value="${k.smooth}"><b id="cmSmv"></b></div>
+    <label>إزالة انعكاس اللون على الحواف</label>
+    <div class="valline"><input type="range" id="cmSp" min="0" max="1" step="0.05" value="${k.spill}"><b id="cmSpv"></b></div>
+    <label>الخلفية الجديدة</label>
+    <div class="chips" id="cmBgs">${BGS.map((x) => `<button class="chip${!k.bgBlob && (k.bgColor || 'none') === x[0] ? ' on' : ''}" data-b="${x[0]}">${x[1]}</button>`).join('')}
+      <button class="chip${k.bgBlob ? ' on' : ''}" id="cmBgImg">${k.bgBlob ? 'صورة ✔' : 'صورة من المعرض'}</button></div>
+    <p class="small" style="margin-top:8px">لو عايز فيديو تاني ورا الشخص: حط المقطع الأخضر بعد الخلفية واستخدم «انتقال مزج»، أو اختار صورة خلفية هنا. (فيديو فوق فيديو مش موجود لسه.)</p>
+    <div class="btns" style="display:flex;gap:8px;margin-top:12px">
+      <button class="btn sec" id="cmOff" style="flex:1">إلغاء الكروما</button>
+      <button class="btn" id="cmDone" style="flex:1">تم</button></div>`;
+  sheet('🟩 كروما — إزالة الخلفية', html, () => {
+    const upd = () => { renderAll(); };
+    const paintOn = () => { const b = el('cmOn'); b.classList.toggle('on', k.on); b.textContent = k.on ? 'الكروما شغال' : 'شغّل الكروما'; };
+    el('cmOn').onclick = () => { k.on = !k.on; paintOn(); upd(); };
+    document.querySelectorAll('#cmKeys [data-k]').forEach((b) => { b.onclick = () => { k.color = b.dataset.k; k.on = true; el('cmCol').value = k.color; paintOn(); upd(); }; });
+    el('cmCol').oninput = (e) => { k.color = e.target.value; k.on = true; paintOn(); upd(); };
+    bindRange('cmSim', (v) => { k.sim = v; if (k.on) upd(); }, (v) => Math.round(v * 100));
+    bindRange('cmSm', (v) => { k.smooth = v; if (k.on) upd(); }, (v) => Math.round(v * 100));
+    bindRange('cmSp', (v) => { k.spill = v; if (k.on) upd(); }, (v) => Math.round(v * 100));
+    document.querySelectorAll('#cmBgs [data-b]').forEach((b) => {
+      b.onclick = () => {
+        k.bgColor = b.dataset.b; k.bgBlob = '';
+        document.querySelectorAll('#cmBgs .chip').forEach((x) => x.classList.toggle('on', x === b));
+        el('cmBgImg').textContent = 'صورة من المعرض';
+        upd();
+      };
+    });
+    el('cmBgImg').onclick = () => el('bgIn').click();
+    el('cmOff').onclick = () => { k.on = false; closeSheet(); commit('اتلغى الكروما'); };
+    el('cmDone').onclick = () => { closeSheet(); commit('تم'); };
+    el('cmPick').onclick = () => {
+      closeSheet();
+      toast('دوس على اللون اللي عايز تشيله في الفيديو');
+      pickCb = async (cx, cy) => {
+        const was = k.on; k.on = false;
+        await drawStageAt(playhead);
+        const r = cvs.getBoundingClientRect();
+        const x = Math.round((cx - r.left) / r.width * cvs.width), y = Math.round((cy - r.top) / r.height * cvs.height);
+        const px = ctx.getImageData(clamp(x - 2, 0, cvs.width - 5), clamp(y - 2, 0, cvs.height - 5), 5, 5).data;
+        let R = 0, G = 0, B = 0; const n = px.length / 4;
+        for (let i = 0; i < px.length; i += 4) { R += px[i]; G += px[i + 1]; B += px[i + 2]; }
+        const hx = (v) => ('0' + Math.round(v / n).toString(16)).slice(-2);
+        k.color = '#' + hx(R) + hx(G) + hx(B);
+        k.on = true;
+        renderAll();
+        openChromaSheet();
+      };
+    };
+  });
+  bindRangeOutputs();
+}
+function bindRangeOutputs() {}
+
+async function setBgImage(file) {
+  const c = curClip();
+  if (!c || !c.chroma || !file) return;
+  const id = 'b' + uid();
+  try { await idbPut('blobs', { id, blob: file, name: file.name, type: file.type }); } catch (e) {}
+  blobs.set(id, file);
+  c.chroma.bgBlob = id;
+  await loadBgImg(id);
+  c.chroma.on = true;
+  commit('تمت إضافة الخلفية');
+  openChromaSheet();
+}
+
+// ---------------- الترجمة التلقائية ----------------
+let capJob = null;   // { worker, stage, p, loaded, total }
+const MODELS = [
+  ['Xenova/whisper-tiny', 'سريع', '41 MB', 'أسرع، دقته أقل (العربي ضعيف)'],
+  ['Xenova/whisper-base', 'متوسط', '77 MB', 'توازن كويس (الافتراضي)'],
+  ['Xenova/whisper-small', 'دقيق', '249 MB', 'أدق للعربي، أبطأ وبياكل رامات']
+];
+let capModel = 'Xenova/whisper-base', capLang = 'arabic';
+
+function splitSegs(segs, maxChars, maxWords) {
+  const out = [];
+  for (const s of segs) {
+    const words = String(s.text).split(/\s+/).filter(Boolean);
+    if (!words.length) continue;
+    const groups = []; let cur = [];
+    for (const w of words) {
+      const len = cur.join(' ').length + w.length + 1;
+      if (cur.length && (len > maxChars || cur.length >= maxWords)) { groups.push(cur); cur = []; }
+      cur.push(w);
+      if (cur.length >= 3 && /[.!?؟،,؛:]$/.test(w)) { groups.push(cur); cur = []; }
+    }
+    if (cur.length) groups.push(cur);
+    const total = groups.reduce((a, g) => a + g.join(' ').length, 0) || 1;
+    const dur = Math.max(0.4, s.end - s.start);
+    let t = s.start;
+    for (const g of groups) {
+      const d = dur * g.join(' ').length / total;
+      out.push({ id: 'k' + uid(), start: r1(t), end: r1(Math.max(t + 0.4, t + d)), text: g.join(' ') });
+      t += d;
+    }
+  }
+  // منع التداخل
+  out.sort((a, b) => a.start - b.start);
+  for (let i = 0; i < out.length - 1; i++) if (out[i].end > out[i + 1].start) out[i].end = Math.max(out[i].start + 0.3, r1(out[i + 1].start));
+  return out;
+}
+
+function srtTime(t) {
+  const ms = Math.round(t * 1000), h = Math.floor(ms / 3600000), m = Math.floor(ms % 3600000 / 60000), s = Math.floor(ms % 60000 / 1000), z = ms % 1000;
+  const p = (n, w) => String(n).padStart(w, '0');
+  return `${p(h, 2)}:${p(m, 2)}:${p(s, 2)},${p(z, 3)}`;
+}
+function exportSrt() {
+  const txt = (P.caps || []).map((c, i) => `${i + 1}\n${srtTime(c.start)} --> ${srtTime(c.end)}\n${c.text}\n`).join('\n');
+  saveBlob(new Blob(['\ufeff' + txt], { type: 'text/plain;charset=utf-8' }), (P.name || 'captions') + '.srt');
+}
+
+function capStop() {
+  if (capJob && capJob.worker) { try { capJob.worker.terminate(); } catch (e) {} }
+  capJob = null;
+}
+
+function capProgressHtml() {
+  const j = capJob;
+  if (!j) return '';
+  let txt = 'تجهيز الصوت…', pct = 5;
+  if (j.stage === 'load') {
+    const mb = (v) => (v / 1048576).toFixed(0);
+    txt = j.total ? `تحميل نموذج الترجمة ${mb(j.loaded)} / ${mb(j.total)} MB (أول مرة بس)` : 'تحميل نموذج الترجمة…';
+    pct = j.total ? 5 + 40 * j.loaded / j.total : 8;
+  } else if (j.stage === 'run') { txt = `جاري تحويل الكلام لنص… ${Math.round(j.p * 100)}%`; pct = 50 + 50 * j.p; }
+  return `<div class="prog"><i id="cgBar" style="width:${pct}%"></i></div><p class="small" id="cgTxt">${txt}</p>
+    <div class="btns" style="display:flex;gap:8px"><button class="btn sec" id="cgCancel" style="flex:1">إلغاء</button></div>`;
+}
+function capRefresh() {
+  const bar = el('cgBar');
+  if (!bar) return;
+  const h = document.createElement('div'); h.innerHTML = capProgressHtml();
+  bar.style.width = h.querySelector('#cgBar').style.width;
+  el('cgTxt').textContent = h.querySelector('#cgTxt').textContent;
+}
+
+async function startCaptions() {
+  stopPlay();
+  if (!P.clips.some((c) => c.kind === 'video')) return toast('ضيف فيديو فيه صوت الأول');
+  capJob = { stage: 'audio', p: 0, loaded: 0, total: 0, worker: null };
+  openCaptionSheet();
+  let audio = null;
+  try { audio = await speechAudio(P, blobs); } catch (e) { console.error(e); }
+  if (!capJob) return;
+  if (!audio) { capJob = null; toast('مفيش صوت في المقاطع'); return openCaptionSheet(); }
+  let w;
+  try { w = new Worker('caption-worker.js', { type: 'module' }); } catch (e) { capJob = null; toast('المتصفح مش بيدعم الترجمة على الجهاز'); return openCaptionSheet(); }
+  const job = capJob; job.worker = w; job.stage = 'load';
+  capRefresh();
+  w.onmessage = (ev) => {
+    const m = ev.data;
+    if (capJob !== job) return;
+    if (m.type === 'stage') { job.stage = m.stage; capRefresh(); }
+    else if (m.type === 'dl') { job.loaded = m.loaded; job.total = m.total; capRefresh(); }
+    else if (m.type === 'prog') { job.stage = 'run'; job.p = m.p; capRefresh(); }
+    else if (m.type === 'done') {
+      capStop();
+      snapshot();
+      const caps = splitSegs(m.segs, 34, 7);
+      if (!caps.length) { toast('ما لقيتش كلام واضح في الصوت'); return openCaptionSheet(); }
+      P.caps = caps;
+      if (!P.capStyle) P.capStyle = Object.assign({}, CAP_DEFAULT);
+      commit('الترجمة جاهزة: ' + caps.length + ' سطر');
+      openCaptionSheet();
+    } else if (m.type === 'error') {
+      capStop();
+      console.error(m.message);
+      toast('الترجمة فشلت: ' + String(m.message).slice(0, 80));
+      openCaptionSheet();
+    }
+  };
+  w.onerror = (e) => { if (capJob !== job) return; capStop(); toast('تعذر تحميل محرك الترجمة (محتاج نت أول مرة)'); openCaptionSheet(); };
+  w.postMessage({ type: 'run', model: capModel, lang: capLang, audio }, [audio.buffer]);
+}
+
+function openCaptionSheet() {
+  if (capJob) {
+    sheet('💬 ترجمة تلقائية', `<p class="sub">الشغل بيتم على موبايلك، سيب التطبيق مفتوح.</p>${capProgressHtml()}`, () => {
+      el('cgCancel').onclick = () => { capStop(); closeSheet(); toast('اتلغت الترجمة'); };
+    });
+    return;
+  }
+  if (!(P.caps || []).length) {
+    const html = `<p class="sub">بيحوّل كلام الفيديو لنص مترجم على الشاشة ومحروق في الملف المصدّر. بيشتغل على الموبايل نفسه من غير سيرفر. أول مرة محتاج نت لتحميل النموذج، وبعدها بيفضل محفوظ.</p>
+      <label>لغة الكلام</label>
+      <div class="chips" id="cgLang">${[['arabic', 'عربي'], ['english', 'English'], ['auto', 'تلقائي']].map(([k, l]) => `<button class="chip${capLang === k ? ' on' : ''}" data-l="${k}">${l}</button>`).join('')}</div>
+      <label>دقة النموذج</label>
+      <div class="chips" id="cgMod">${MODELS.map((m) => `<button class="chip${capModel === m[0] ? ' on' : ''}" data-m="${m[0]}">${m[1]} · ${m[2]}</button>`).join('')}</div>
+      <p class="small" id="cgModNote" style="margin-top:6px"></p>
+      <div class="warnbox">السرعة على الموبايل: تقريبًا من نص مدة الفيديو لضعفها أو أكتر حسب الجهاز. الكلام الواضح من غير موسيقى عالية بيطلع أدق. راجع النص وعدّله بعد التوليد.</div>
+      <div class="btns" style="display:flex;gap:8px;margin-top:12px">
+        <button class="btn" id="cgGo" style="flex:1">ابدأ الترجمة</button></div>
+      <div class="btns" style="display:flex;gap:8px;margin-top:8px"><button class="btn sec" id="cgAdd" style="flex:1">أو اكتب ترجمة يدوي</button></div>`;
+    sheet('💬 ترجمة تلقائية', html, () => {
+      const note = () => { const m = MODELS.find((x) => x[0] === capModel); el('cgModNote').textContent = m ? m[3] : ''; };
+      note();
+      document.querySelectorAll('#cgLang .chip').forEach((b) => { b.onclick = () => { capLang = b.dataset.l; document.querySelectorAll('#cgLang .chip').forEach((x) => x.classList.toggle('on', x === b)); }; });
+      document.querySelectorAll('#cgMod .chip').forEach((b) => { b.onclick = () => { capModel = b.dataset.m; document.querySelectorAll('#cgMod .chip').forEach((x) => x.classList.toggle('on', x === b)); note(); }; });
+      el('cgGo').onclick = () => startCaptions();
+      el('cgAdd').onclick = () => { addCaptionAtPlayhead(); openCaptionSheet(); };
+    });
+    return;
+  }
+  // تعديل الترجمة
+  if (!P.capStyle) P.capStyle = Object.assign({}, CAP_DEFAULT);
+  const st = P.capStyle;
+  const posOpts = [[0.14, 'فوق'], [0.5, 'وسط'], [0.82, 'تحت']];
+  const items = P.caps.map((c, i) => `<div class="capit" data-i="${i}">
+      <div class="row" style="align-items:center;direction:ltr">
+        <input type="number" class="cs" step="0.1" min="0" value="${c.start}">
+        <input type="number" class="ce" step="0.1" min="0" value="${c.end}">
+        <button class="chip cg" style="flex:none">▶</button>
+        <button class="chip cd" style="flex:none;color:#ff9a9a">✕</button>
+      </div>
+      <textarea class="ct">${esc(c.text)}</textarea></div>`).join('');
+  const html = `<p class="sub">${P.caps.length} سطر. عدّل النص والتوقيت (بالثواني). الشكل بيتطبق على كل الأسطر ومحروق في الفيديو عند التصدير.</p>
+    <label>الحجم</label>
+    <div class="valline"><input type="range" id="cpSize" min="0.025" max="0.12" step="0.002" value="${st.size}"><b id="cpSizev"></b></div>
+    <label>اللون</label>
+    <div class="chips" id="cpCols">${COLORS.map((c) => `<button class="chip" data-c="${c}" style="background:${c};color:${c === '#ffffff' || c === '#ffe066' ? '#111' : '#fff'};border-color:#334">●</button>`).join('')}</div>
+    <label>الموضع</label>
+    <div class="chips" id="cpPos">${posOpts.map(([y, l]) => `<button class="chip${Math.abs(st.y - y) < 0.05 ? ' on' : ''}" data-y="${y}">${l}</button>`).join('')}</div>
+    <label>خلفية</label>
+    <div class="chips" id="cpBg">${[['none', 'بدون'], ['#000000', 'أسود'], ['#f5a524', 'برتقالي'], ['#ffffff', 'أبيض']].map(([b, l]) => `<button class="chip${(st.bg || 'none') === b ? ' on' : ''}" data-b="${b}">${l}</button>`).join('')}</div>
+    <div class="chips" style="margin-top:8px">
+      ${[['none', 'ثابت'], ['fade', 'ظهور'], ['up', 'من تحت'], ['pop', 'تكبير']].map(([k, l]) => `<button class="chip${(st.anim || 'none') === k ? ' on' : ''}" data-a="${k}">${l}</button>`).join('')}
+    </div>
+    <div class="chips" style="margin-top:8px">
+      <button class="chip${st.bold ? ' on' : ''}" id="cpBold">عريض</button>
+      <button class="chip${st.shadow ? ' on' : ''}" id="cpShadow">ظل</button>
+      <button class="chip${st.stroke ? ' on' : ''}" id="cpStroke">حدود</button>
+    </div>
+    <label>الأسطر</label>
+    <div class="list" id="cpList">${items}</div>
+    <div class="chips" style="margin-top:6px">
+      <button class="chip" id="cpAdd">＋ سطر عند المؤشر</button>
+      <button class="chip" id="cpSrt">حفظ ملف SRT</button>
+      <button class="chip" id="cpRe">إعادة التوليد</button>
+      <button class="chip" id="cpDel" style="color:#ff9a9a">حذف الترجمة</button>
+    </div>
+    <div class="btns" style="display:flex;gap:8px;margin-top:12px"><button class="btn" id="cpDone" style="flex:1">تم</button></div>`;
+  sheet('💬 الترجمة', html, () => {
+    const upd = () => { renderAll(); };
+    bindRange('cpSize', (v) => { st.size = v; upd(); }, (v) => Math.round(v * 1000) / 10);
+    document.querySelectorAll('#cpCols .chip').forEach((b) => { b.onclick = () => { st.color = b.dataset.c; upd(); }; });
+    document.querySelectorAll('#cpPos .chip').forEach((b) => { b.onclick = () => { st.y = parseFloat(b.dataset.y); document.querySelectorAll('#cpPos .chip').forEach((x) => x.classList.toggle('on', x === b)); upd(); }; });
+    document.querySelectorAll('#cpBg .chip').forEach((b) => { b.onclick = () => { st.bg = b.dataset.b; document.querySelectorAll('#cpBg .chip').forEach((x) => x.classList.toggle('on', x === b)); upd(); }; });
+    document.querySelectorAll('[data-a]').forEach((b) => { b.onclick = () => { st.anim = b.dataset.a; document.querySelectorAll('[data-a]').forEach((x) => x.classList.toggle('on', x === b)); upd(); }; });
+    el('cpBold').onclick = () => { st.bold = !st.bold; el('cpBold').classList.toggle('on', st.bold); upd(); };
+    el('cpShadow').onclick = () => { st.shadow = !st.shadow; el('cpShadow').classList.toggle('on', st.shadow); upd(); };
+    el('cpStroke').onclick = () => { st.stroke = st.stroke ? '' : '#000000'; el('cpStroke').classList.toggle('on', !!st.stroke); upd(); };
+    const list = el('cpList');
+    list.addEventListener('input', (e) => {
+      const row = e.target.closest('.capit'); if (!row) return;
+      const c = P.caps[parseInt(row.dataset.i, 10)]; if (!c) return;
+      if (e.target.classList.contains('ct')) c.text = e.target.value;
+      else if (e.target.classList.contains('cs')) c.start = Math.max(0, parseFloat(e.target.value) || 0);
+      else if (e.target.classList.contains('ce')) c.end = Math.max(c.start + 0.2, parseFloat(e.target.value) || 0);
+      upd();
+    });
+    list.addEventListener('click', (e) => {
+      const row = e.target.closest('.capit'); if (!row) return;
+      const i = parseInt(row.dataset.i, 10);
+      if (e.target.classList.contains('cg')) { seek(P.caps[i].start + 0.05); }
+      else if (e.target.classList.contains('cd')) { snapshot(); P.caps.splice(i, 1); commit(); openCaptionSheet(); }
+    });
+    el('cpAdd').onclick = () => { addCaptionAtPlayhead(); openCaptionSheet(); };
+    el('cpSrt').onclick = exportSrt;
+    el('cpRe').onclick = () => { snapshot(); P.caps = []; commit(); openCaptionSheet(); };
+    el('cpDel').onclick = () => { snapshot(); P.caps = []; closeSheet(); commit('اتحذفت الترجمة'); };
+    el('cpDone').onclick = () => { closeSheet(); commit('تم'); };
+  });
+}
+
+function addCaptionAtPlayhead() {
+  if (!P.clips.length) return toast('ضيف فيديو الأول');
+  snapshot();
+  const lay = layout(P);
+  const s = clamp(playhead, 0, Math.max(0, lay.total - 0.5));
+  P.caps = P.caps || [];
+  P.caps.push({ id: 'k' + uid(), start: r1(s), end: r1(Math.min(lay.total, s + 2.5)), text: 'نص الترجمة' });
+  P.caps.sort((a, b) => a.start - b.start);
+  if (!P.capStyle) P.capStyle = Object.assign({}, CAP_DEFAULT);
+  commit();
+}
+
 async function loadSaved() {
   let saved = null;
   try { saved = await idbGet('projects', 'current'); } catch (e) {}
@@ -1199,6 +1532,9 @@ async function loadSaved() {
       } catch (e) { missing++; }
     }
     if (missing) toast('فيه ملفات مش موجودة في المشروع القديم');
+    P.caps = P.caps || [];
+    if (!P.capStyle) P.capStyle = Object.assign({}, CAP_DEFAULT);
+    for (const c of P.clips) if (c.chroma && c.chroma.bgBlob) { try { const rec = await idbGet('blobs', c.chroma.bgBlob); if (rec && rec.blob) { blobs.set(c.chroma.bgBlob, rec.blob); await loadBgImg(c.chroma.bgBlob); } } catch (e) {} }
   } else {
     P = newProject();
   }
@@ -1223,7 +1559,8 @@ function wire() {
   };
   el('fileIn').onchange = async (e) => { const f = Array.from(e.target.files || []); e.target.value = ''; await importFiles(f); };
   el('audioIn').onchange = async (e) => { const f = Array.from(e.target.files || []); e.target.value = ''; await importAudioFiles(f); };
-  el('stage').onclick = () => { if (playing) { stopPlay(); renderAll(); } else play(); };
+  el('bgIn').onchange = async (e) => { const f = (e.target.files || [])[0]; e.target.value = ''; await setBgImage(f); };
+  el('stage').onclick = (ev) => { if (pickCb) { const cb = pickCb; pickCb = null; cb(ev.clientX, ev.clientY); return; } if (playing) { stopPlay(); renderAll(); } else play(); };
 
   const tl = el('tl');
   const posToTime = (clientX) => {
@@ -1283,6 +1620,9 @@ window.__vid.addMusic = async (blob, name) => {
   P.audios.push({ id: 'a' + uid(), blobId: id, name: name || 'music', start: 0, offset: 0, volume: 0.6, loop: true, fadeIn: 0.3, fadeOut: 0.3, srcDur: dur });
   renderAll();
 };
+window.__vid.runCaptions = (model, lang) => { capModel = model; capLang = lang; startCaptions(); };
+window.__vid.capJob = () => (capJob ? { stage: capJob.stage, p: capJob.p, loaded: capJob.loaded, total: capJob.total } : null);
+window.__vid.setBgImage = setBgImage;
 window.__vid.setClip = (i, patch) => { Object.assign(P.clips[i], patch); renderAll(); };
 
 boot();
