@@ -47,6 +47,10 @@ main{flex:1;display:flex;flex-direction:column;min-height:0;padding:8px 10px 0}
 .obar{position:absolute;height:16px;border-radius:6px;font-size:10px;padding:1px 5px;overflow:hidden;white-space:nowrap;cursor:pointer}
 .obar.t{background:#3b2f6b;border:1px solid #6b58b8;color:#e6dcff}
 .obar.a{background:#1f4a3a;border:1px solid #2f7a5e;color:#c8f3e1}
+.obar.c{background:#5a3a12;border:1px solid #a8741f;color:#ffe2b0}
+.capit{background:#0b1118;border:1px solid var(--line);border-radius:11px;padding:8px;margin-bottom:7px}
+.capit textarea{min-height:46px;margin-top:6px}
+.capit input[type=number]{padding:7px 8px;font-size:14px}
 .obar.on{outline:2px solid var(--am)}
 .ph{position:absolute;top:0;bottom:0;width:2px;background:var(--am);pointer-events:none;box-shadow:0 0 6px rgba(245,165,36,.7)}
 .ph:before{content:'';position:absolute;top:0;left:-6px;width:14px;height:10px;background:var(--am);border-radius:0 0 4px 4px}
@@ -124,6 +128,7 @@ input[type=range]{width:100%;accent-color:var(--am);height:28px}
   <div class="tlScroll" id="tlScroll"><div class="tl" id="tl">
     <div class="trk" id="trkV"></div>
     <div class="trk mini" id="trkT"></div>
+    <div class="trk mini" id="trkC"></div>
     <div class="trk mini" id="trkA"></div>
     <div class="ph" id="ph"></div>
   </div></div>
@@ -133,6 +138,7 @@ input[type=range]{width:100%;accent-color:var(--am);height:28px}
 <div class="modal" id="modal"><div class="mbox" id="mbox"></div></div>
 <div class="toast" id="toast"></div>
 <input type="file" id="fileIn" accept="video/*,image/*" multiple hidden>
+<input type="file" id="bgIn" accept="image/*" hidden>
 <input type="file" id="audioIn" accept="audio/*" multiple hidden>
 <script type="module" src="app.js"></script>
 </body>
