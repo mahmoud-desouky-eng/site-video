@@ -1221,8 +1221,8 @@ function wire() {
     if (document.fullscreenElement) document.exitFullscreen();
     else if (w.requestFullscreen) w.requestFullscreen().catch(() => {});
   };
-  el('fileIn').onchange = async (e) => { const f = e.target.files; e.target.value = ''; await importFiles(f); };
-  el('audioIn').onchange = async (e) => { const f = e.target.files; e.target.value = ''; await importAudioFiles(f); };
+  el('fileIn').onchange = async (e) => { const f = Array.from(e.target.files || []); e.target.value = ''; await importFiles(f); };
+  el('audioIn').onchange = async (e) => { const f = Array.from(e.target.files || []); e.target.value = ''; await importAudioFiles(f); };
   el('stage').onclick = () => { if (playing) { stopPlay(); renderAll(); } else play(); };
 
   const tl = el('tl');
