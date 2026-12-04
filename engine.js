@@ -14,6 +14,8 @@ export const PRESETS = {
   vintage: { label: 'قديم',       f: 'sepia(0.45) contrast(0.95) saturate(0.85) brightness(1.03)' }
 };
 
+export const CAP_DEFAULT = { y: 0.82, size: 0.052, color: '#ffffff', bg: '#000000', bgA: 0.55, bold: true, shadow: true, stroke: '', anim: 'none' };
+
 export function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
 
 export function filterStr(c) {
@@ -74,7 +76,7 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-function drawFit(ctx, W, H, src, clip, alpha) {
+function drawFitPlain(ctx, W, H, src, clip, alpha) {
   const sw = src.videoWidth || src.naturalWidth || 0;
   const sh = src.videoHeight || src.naturalHeight || 0;
   if (!sw || !sh) return;
@@ -92,6 +94,77 @@ function drawFit(ctx, W, H, src, clip, alpha) {
   if (clip.flipV) ctx.scale(1, -1);
   ctx.drawImage(src, -sw * scale / 2, -sh * scale / 2, sw * scale, sh * scale);
   ctx.restore();
+}
+
+// ---------- الكروما (إزالة الخلفية الخضراء/الزرقاء) ----------
+export const bgImgs = new Map();   // blobId -> HTMLImageElement (صورة خلفية الكروما)
+export const CHROMA_DEFAULT = { on: false, color: '#00b140', sim: 0.34, smooth: 0.1, spill: 0.6, bgColor: 'none', bgBlob: '' };
+let scr = null, sctx = null;
+
+function hexRgb(h) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(h || '');
+  const n = m ? parseInt(m[1], 16) : 0x00b140;
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+// يطبق الكروما على بيانات بكسل RGBA (يعدل ألفا ويشيل انعكاس اللون)
+export function keyPixels(d, c) {
+  const [kr, kg, kb] = hexRgb(c.color);
+  const kcb = 128 - 0.168736 * kr - 0.331264 * kg + 0.5 * kb;
+  const kcr = 128 + 0.5 * kr - 0.418688 * kg - 0.081312 * kb;
+  const sim = clamp(c.sim == null ? 0.34 : c.sim, 0, 1);
+  const sm = Math.max(0.005, c.smooth == null ? 0.1 : c.smooth);
+  const spill = clamp(c.spill == null ? 0.6 : c.spill, 0, 1);
+  const dom = (kg >= kr && kg >= kb) ? 1 : (kb >= kr && kb >= kg) ? 2 : 0;   // القناة الغالبة
+  const inv = 1 / 181;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+    const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+    const dx = cb - kcb, dy = cr - kcr;
+    const dist = Math.sqrt(dx * dx + dy * dy) * inv;
+    let a = (dist - sim) / sm;
+    a = a <= 0 ? 0 : a >= 1 ? 1 : a;
+    if (a < 1 && a > 0 || (a === 1 && spill > 0)) {
+      if (spill > 0) {
+        if (dom === 1) { const lim = (r + b) * 0.5; if (g > lim) d[i + 1] = g - (g - lim) * spill; }
+        else if (dom === 2) { const lim = (r + g) * 0.5; if (b > lim) d[i + 2] = b - (b - lim) * spill; }
+        else { const lim = (g + b) * 0.5; if (r > lim) d[i] = r - (r - lim) * spill; }
+      }
+    }
+    d[i + 3] = a * d[i + 3];
+  }
+}
+
+function drawBgCover(ctx, W, H, img) {
+  const sw = img.naturalWidth || img.width, sh = img.naturalHeight || img.height;
+  if (!sw || !sh) return;
+  const s = Math.max(W / sw, H / sh);
+  ctx.drawImage(img, (W - sw * s) / 2, (H - sh * s) / 2, sw * s, sh * s);
+}
+
+function drawKeyed(ctx, W, H, src, clip, alpha) {
+  const c = clip.chroma;
+  if (!scr) { scr = document.createElement('canvas'); sctx = scr.getContext('2d', { willReadFrequently: true }); }
+  if (scr.width !== W || scr.height !== H) { scr.width = W; scr.height = H; }
+  sctx.setTransform(1, 0, 0, 1, 0, 0);
+  sctx.clearRect(0, 0, W, H);
+  drawFitPlain(sctx, W, H, src, clip, 1);
+  const id = sctx.getImageData(0, 0, W, H);
+  keyPixels(id.data, c);
+  sctx.putImageData(id, 0, 0);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const bi = c.bgBlob ? bgImgs.get(c.bgBlob) : null;
+  if (bi) drawBgCover(ctx, W, H, bi);
+  else if (c.bgColor && c.bgColor !== 'none') { ctx.fillStyle = c.bgColor; ctx.fillRect(0, 0, W, H); }
+  ctx.drawImage(scr, 0, 0);
+  ctx.restore();
+}
+
+function drawFit(ctx, W, H, src, clip, alpha) {
+  if (clip.chroma && clip.chroma.on) return drawKeyed(ctx, W, H, src, clip, alpha);
+  drawFitPlain(ctx, W, H, src, clip, alpha);
 }
 
 function drawClip(ctx, W, H, clip, src, alpha, local) {
@@ -134,7 +207,7 @@ export function drawOverlay(ctx, W, H, o, t) {
   ctx.font = font;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.direction = 'rtl';
+  ctx.direction = /[\u0590-\u08FF]/.test(String(o.text || '')) ? 'rtl' : 'ltr';
 
   if (o.type === 'sticker') {
     ctx.fillText(o.text, 0, 0);
@@ -507,7 +580,7 @@ export function drawComposition(ctx, W, H, p, lay, t, getSrc) {
 
   if (p.bg === 'blur' && acts.length) {
     const a0 = acts[0], clip = p.clips[a0.i], src = getSrc(a0.i);
-    if (src) {
+    if (src && !(clip.chroma && clip.chroma.on)) {
       ctx.save();
       ctx.filter = 'blur(26px) brightness(0.5) saturate(0.9)';
       drawFit(ctx, W, H, src, { rotate: clip.rotate, flipH: clip.flipH, flipV: clip.flipV, fit: 'cover', filter: {} }, 1);
@@ -528,5 +601,24 @@ export function drawComposition(ctx, W, H, p, lay, t, getSrc) {
   }
 
   for (const o of (p.texts || [])) drawOverlay(ctx, W, H, o, t);
+  if (p.caps && p.caps.length) {
+    const st = p.capStyle || CAP_DEFAULT;
+    for (const cp of p.caps) {
+      if (t < cp.start - 1e-6 || t > cp.end + 1e-6) continue;
+      drawOverlay(ctx, W, H, Object.assign({ type: 'text' }, st, { text: cp.text, start: cp.start, end: cp.end, x: 0.5 }), t);
+    }
+  }
   ctx.restore();
              }
+
+// صوت الكلام للترجمة التلقائية: 16kHz أحادي، بنفس توقيت المسار الزمني (يحترم القص والسرعة)
+export async function speechAudio(p, blobs) {
+  const pp = { clips: p.clips.map(c => Object.assign({}, c, { muted: false, volume: 1 })), audios: [] };
+  const lay = layout(p);
+  const buf = await mixAudio(pp, lay, blobs, 16000, OfflineAudioContext);
+  if (!buf) return null;
+  const n = buf.length, ch = buf.numberOfChannels;
+  const out = new Float32Array(n);
+  for (let c = 0; c < ch; c++) { const d = buf.getChannelData(c); for (let i = 0; i < n; i++) out[i] += d[i] / ch; }
+  return out;
+}
