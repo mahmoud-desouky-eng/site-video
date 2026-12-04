@@ -1,0 +1,17 @@
+{
+  "name": "محرر الفيديو",
+  "short_name": "محرر الفيديو",
+  "description": "مونتاج فيديو على الموبايل: قص وتقسيم ودمج المقاطع، نصوص وملصقات، موسيقى، سرعة، فلاتر، وتصدير MP4.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#080c11",
+  "theme_color": "#080c11",
+  "categories": ["photo", "video", "productivity"],
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
